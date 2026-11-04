@@ -117,8 +117,9 @@ Com isso, o painel consegue comparar os valores atuais com a fotografia mais rec
 - Nos indicadores do topo (contagens e médias/somas).
 - Nas barras de execução do projeto e financeira, dentro de cada cartão.
 - Numa frase adicional no resumo executivo/alertas (ex: "a taxa média de execução subiu 3 pontos percentuais" ou "X entrou em atraso desde então").
+- Em duas listas detalhadas, projeto a projeto, no fundo do resumo executivo/alertas: **"Alterações da semana passada"** (a semana já fechada — compara a fotografia da última sexta-feira com a da sexta-feira anterior, e não muda mais depois de a semana terminar) e **"Alterações desta semana"** (em curso — compara os dados ao vivo de agora com a fotografia da última sexta-feira, e vai-se atualizando continuamente até à próxima sexta-feira). Cada linha mostra o que mudou (estado, taxa de execução, taxa financeira, investimento) com o valor antes e depois.
 
-Não há dados anteriores a este mês (a funcionalidade só começa a acumular histórico a partir de agora), por isso as variações só aparecem depois de a tabela `project_snapshots` ter pelo menos uma fotografia de uma semana anterior à atual — até lá, os números aparecem normalmente, sem variação ao lado.
+Não há dados anteriores a este mês (a funcionalidade só começa a acumular histórico a partir de agora), por isso as variações só aparecem depois de a tabela `project_snapshots` ter pelo menos uma fotografia de uma semana anterior à atual — até lá, os números aparecem normalmente, sem variação ao lado. A lista "Alterações da semana passada" precisa de **duas** fotografias passadas para aparecer (a da semana fechada e a da semana anterior a essa), por isso demora uma semana adicional a começar a aparecer.
 
 ### Captura fiável à sexta-feira, 23h (recomendado)
 

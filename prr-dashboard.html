@@ -525,7 +525,7 @@
 
   const state = {
     projects: DEFAULT_PROJECTS.map(p => Object.assign({}, p, { riscosLista: legacyRiscosToLista(p.riscos, p.riscoPct) })),
-    editingId: null, filter: 'todos', unidadeFilter: 'todas', baseline: {}, editingRiscos: []
+    editingId: null, filter: 'todos', unidadeFilter: 'todas', baseline: {}, prevBaseline: {}, editingRiscos: []
   };
 
   const el = id => document.getElementById(id);
@@ -712,7 +712,9 @@
       const { data, error } = await sb.from('projects').select('*').order('updated_at', { ascending: false });
       if(error) throw new Error(error.message);
       state.projects = data.map(rowToProject);
-      state.baseline = await dbLoadBaseline(isoWeekStartStr(new Date()));
+      const loaded = await dbLoadBaseline(isoWeekStartStr(new Date()));
+      state.baseline = loaded.baseline;
+      state.prevBaseline = loaded.prevBaseline;
       render();
       setStatus('', 'Dados carregados.');
       dbCaptureWeeklySnapshot();
@@ -733,21 +735,22 @@
   }
 
   async function dbLoadBaseline(weekStart){
-    if(!dbReady()) return {};
+    if(!dbReady()) return { baseline: {}, prevBaseline: {} };
     try{
       const { data, error } = await sb.from('project_snapshots')
         .select('project_id, week_start, estado, taxa_projeto, taxa_financeira, investimento_total')
         .lt('week_start', weekStart)
         .order('week_start', { ascending: false })
-        .limit(2000);
+        .limit(4000);
       if(error) throw new Error(error.message);
-      const map = {};
+      const baseline = {}, prevBaseline = {};
       for(const row of data){
-        if(!map[row.project_id]) map[row.project_id] = row;
+        if(!baseline[row.project_id]) baseline[row.project_id] = row;
+        else if(!prevBaseline[row.project_id]) prevBaseline[row.project_id] = row;
       }
-      return map;
+      return { baseline, prevBaseline };
     } catch(e){
-      return {};
+      return { baseline: {}, prevBaseline: {} };
     }
   }
 
@@ -1178,6 +1181,14 @@
       }
     }
 
+    const priorChanges = buildPriorWeekChangesList(scope, state.baseline, state.prevBaseline);
+    if(priorChanges.length){
+      html += `<div class="exec-changes">
+        <div class="exec-changes-title">Alterações da semana passada</div>
+        <ul>${priorChanges.map(c => `<li>${escapeHtml(c)}</li>`).join('')}</ul>
+      </div>`;
+    }
+
     const changes = buildWeeklyChangesList(scope, state.baseline);
     if(changes.length){
       html += `<div class="exec-changes">
@@ -1375,33 +1386,53 @@
     return sentences.length ? sentences.join(' ') : null;
   }
 
+  function snapshotDiffLine(nome, now, before){
+    if(!now || !before) return null;
+    const fmtPts = (b, n) => {
+      const d = Number((n - b).toFixed(0));
+      return d === 0 ? null : `${b}% → ${n}% (${d > 0 ? '+' : '−'}${Math.abs(d)} pts)`;
+    };
+    const parts = [];
+    if(before.estado && now.estado !== before.estado){
+      parts.push(`estado: ${ESTADO_LABEL[before.estado] || before.estado} → ${ESTADO_LABEL[now.estado] || now.estado}`);
+    }
+    if(typeof now.taxa_projeto === 'number' && typeof before.taxa_projeto === 'number'){
+      const txt = fmtPts(before.taxa_projeto, now.taxa_projeto);
+      if(txt) parts.push(`execução do projeto: ${txt}`);
+    }
+    if(typeof now.taxa_financeira === 'number' && typeof before.taxa_financeira === 'number'){
+      const txt = fmtPts(before.taxa_financeira, now.taxa_financeira);
+      if(txt) parts.push(`execução financeira: ${txt}`);
+    }
+    if(typeof now.investimento_total === 'number' && typeof before.investimento_total === 'number'){
+      const d = now.investimento_total - before.investimento_total;
+      if(Math.round(d) !== 0) parts.push(`investimento: ${fmtEuro(before.investimento_total)} → ${fmtEuro(now.investimento_total)} (${d > 0 ? '+' : '−'}${fmtEuro(Math.abs(d))})`);
+    }
+    return parts.length ? `${nome}: ${parts.join('; ')}.` : null;
+  }
+
   function buildWeeklyChangesList(all, baseline){
     if(!baseline || !Object.keys(baseline).length) return [];
-    const fmtPts = (before, now) => {
-      const d = Number((now - before).toFixed(0));
-      return d === 0 ? null : `${before}% → ${now}% (${d > 0 ? '+' : '−'}${Math.abs(d)} pts)`;
-    };
     const lines = [];
     all.forEach(p => {
       const base = baseline[p.id];
       if(!base) return;
-      const parts = [];
-      if(base.estado && p.estado !== base.estado){
-        parts.push(`estado: ${ESTADO_LABEL[base.estado] || base.estado} → ${ESTADO_LABEL[p.estado] || p.estado}`);
-      }
-      if(typeof p.taxaProjeto === 'number' && typeof base.taxa_projeto === 'number'){
-        const txt = fmtPts(base.taxa_projeto, p.taxaProjeto);
-        if(txt) parts.push(`execução do projeto: ${txt}`);
-      }
-      if(typeof p.taxaFinanceira === 'number' && typeof base.taxa_financeira === 'number'){
-        const txt = fmtPts(base.taxa_financeira, p.taxaFinanceira);
-        if(txt) parts.push(`execução financeira: ${txt}`);
-      }
-      if(typeof p.investimentoTotal === 'number' && typeof base.investimento_total === 'number'){
-        const d = p.investimentoTotal - base.investimento_total;
-        if(Math.round(d) !== 0) parts.push(`investimento: ${fmtEuro(base.investimento_total)} → ${fmtEuro(p.investimentoTotal)} (${d > 0 ? '+' : '−'}${fmtEuro(Math.abs(d))})`);
-      }
-      if(parts.length) lines.push(`${p.nome}: ${parts.join('; ')}.`);
+      const now = { estado: p.estado, taxa_projeto: p.taxaProjeto, taxa_financeira: p.taxaFinanceira, investimento_total: p.investimentoTotal };
+      const line = snapshotDiffLine(p.nome, now, base);
+      if(line) lines.push(line);
+    });
+    return lines;
+  }
+
+  function buildPriorWeekChangesList(all, baseline, prevBaseline){
+    if(!prevBaseline || !Object.keys(prevBaseline).length) return [];
+    const lines = [];
+    all.forEach(p => {
+      const now = baseline[p.id];
+      const before = prevBaseline[p.id];
+      if(!now || !before) return;
+      const line = snapshotDiffLine(p.nome, now, before);
+      if(line) lines.push(line);
     });
     return lines;
   }
