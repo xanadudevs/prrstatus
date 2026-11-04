@@ -724,7 +724,7 @@
       const { data, error } = await sb.from('projects').select('*').order('updated_at', { ascending: false });
       if(error) throw new Error(error.message);
       state.projects = data.map(rowToProject);
-      const loaded = await dbLoadBaseline(isoWeekStartStr(new Date()));
+      const loaded = await dbLoadBaseline();
       state.baseline = loaded.baseline;
       state.prevBaseline = loaded.prevBaseline;
       render();
@@ -746,17 +746,37 @@
     return `${y}-${m}-${dd}`;
   }
 
-  async function dbLoadBaseline(weekStart){
+  // Uma fotografia só conta como "fechada" depois do momento em que o pg_cron a
+  // deveria ter capturado (sexta-feira 23h UTC da sua própria semana) — antes
+  // disso é só a captura oportunista a meio da semana, com dados parciais.
+  // Isto evita um desfasamento de 2-3 dias (sexta à noite, sábado, domingo) em
+  // que a fotografia mais recente já existe mas ainda não devia ser usada.
+  function parseTimestamptz(s){
+    if(!s) return new Date(NaN);
+    // O Postgres/PostgREST pode devolver o offset sem minutos (ex: "+00" em vez de
+    // "+00:00"), que o motor de datas do browser rejeita — normaliza antes de parsear.
+    let fixed = s.replace(' ', 'T');
+    fixed = fixed.replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(fixed);
+  }
+
+  function isSnapshotSettled(row){
+    const [y, m, d] = row.week_start.split('-').map(Number);
+    const fridayCutoff = Date.UTC(y, m - 1, d + 4, 23, 0, 0); // segunda 00:00 UTC + 4 dias = sexta 23:00 UTC
+    return parseTimestamptz(row.captured_at).getTime() >= fridayCutoff;
+  }
+
+  async function dbLoadBaseline(){
     if(!dbReady()) return { baseline: {}, prevBaseline: {} };
     try{
       const { data, error } = await sb.from('project_snapshots')
-        .select('project_id, week_start, estado, taxa_projeto, taxa_financeira, investimento_total')
-        .lt('week_start', weekStart)
+        .select('project_id, week_start, estado, taxa_projeto, taxa_financeira, investimento_total, captured_at')
         .order('week_start', { ascending: false })
         .limit(4000);
       if(error) throw new Error(error.message);
       const baseline = {}, prevBaseline = {};
       for(const row of data){
+        if(!isSnapshotSettled(row)) continue;
         if(!baseline[row.project_id]) baseline[row.project_id] = row;
         else if(!prevBaseline[row.project_id]) prevBaseline[row.project_id] = row;
       }
@@ -1034,7 +1054,7 @@
   }
 
   function renderSummary(list){
-    const baseline = state.baseline || {};
+    const baseline = state.prevBaseline || {};
     const showCountDeltas = state.filter === 'todos' && list.some(p => baseline[p.id]);
 
     const nExec = list.filter(p => p.estado === 'em_execucao').length;
@@ -1081,7 +1101,7 @@
     const color = ESTADO_COLOR[p.estado] || 'normal';
     const taxaP = typeof p.taxaProjeto === 'number' ? p.taxaProjeto : null;
     const taxaF = typeof p.taxaFinanceira === 'number' ? p.taxaFinanceira : null;
-    const base = state.baseline[p.id];
+    const base = state.prevBaseline[p.id];
     const deltaP = (taxaP !== null && typeof base?.taxa_projeto === 'number') ? deltaBadgeHtml(taxaP - base.taxa_projeto, { unit: ' pts' }) : '';
     const deltaF = (taxaF !== null && typeof base?.taxa_financeira === 'number') ? deltaBadgeHtml(taxaF - base.taxa_financeira, { unit: ' pts' }) : '';
 
