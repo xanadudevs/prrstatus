@@ -1,0 +1,478 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  // PostgreSQL grátis (ex: Supabase). DATABASE_URL usa a ligação com
+  // pooling (porta 6543, boa para serverless/Vercel); DIRECT_URL usa a
+  // ligação direta (porta 5432), necessária para migrações.
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// Os "enums" abaixo são strings validadas na aplicação (ver
+// src/lib/enums.ts) em vez de enums nativos do Prisma, para simplificar.
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  username      String?   @unique // login local por username/password (alternativa ao OAuth)
+  passwordHash  String? // bcrypt - nunca guardar em texto simples
+  role          String    @default("USER") // Role: ADMIN | APPROVER | SUPPORT | USER
+  level         String? // Level: TECNICO | GESTAO | COORDENACAO | DIRECAO | CONSELHO
+  createdAt     DateTime  @default(now())
+
+  unit   Unit?   @relation(fields: [unitId], references: [id])
+  unitId String?
+
+  accounts Account[]
+  sessions Session[]
+
+  uploadedDocuments Document[]           @relation("UploadedBy")
+  approvalsAssigned Document[]           @relation("AssignedApprover")
+  documentsHeld     Document[]           @relation("DocumentHolder")
+  attachments       DocumentAttachment[]
+  auditTargets      AuditLog[]           @relation("AuditTarget")
+  comments          Comment[]
+  auditLogs         AuditLog[]
+
+  contractsManaged Contract[]      @relation("ContractManager")
+  contractEvents   ContractEvent[]
+
+  licenseRequestsMade     LicenseRequest[] @relation("LicenseRequestedBy")
+  licenseRequestsToDecide LicenseRequest[] @relation("LicenseCoordinator")
+  licenseEvents           LicenseEvent[]
+
+  @@index([unitId])
+}
+
+// Estrutura organizacional (Direções, Unidades, etc.), em árvore.
+model Unit {
+  id       String  @id @default(cuid())
+  name     String
+  order    Int     @default(0)
+  parent   Unit?   @relation("UnitHierarchy", fields: [parentId], references: [id])
+  parentId String?
+  children Unit[]  @relation("UnitHierarchy")
+  users    User[]
+
+  documents                   Document[]       @relation("DocumentUnit")
+  licenseRequestsCoordination LicenseRequest[] @relation("LicenseCoordination")
+  licenseRequestsDirection    LicenseRequest[] @relation("LicenseDirection")
+
+  @@index([parentId])
+}
+
+// Contrato com um fornecedor: tem sempre um gestor de contrato, que
+// valida as faturas desse contrato (horas, rates, valor final).
+model Contract {
+  id        String   @id @default(cuid())
+  name      String // ex: nome do fornecedor / contrato
+  reference String? // nº do contrato, opcional
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  // Dados preenchidos pelo gestor (back office), usados nas regras de
+  // validação das faturas - ver src/lib/contractRules.ts. Os valores são
+  // sempre SEM IVA, em euros; as datas são só dia (meia-noite UTC).
+  supplierNif   String?
+  value         Float? // valor total contratado
+  priorExecuted Float     @default(0) // já faturado antes de usar esta aplicação
+  startDate     DateTime?
+  endDate       DateTime?
+  maxMonths     Int       @default(36) // limite de execução (só ADMIN altera)
+  vatRate       Float     @default(23) // % de IVA habitual, só para sugerir
+
+  manager   User   @relation("ContractManager", fields: [managerId], references: [id])
+  managerId String
+
+  invoices  Document[]         @relation("DocumentContract")
+  resources ContractResource[]
+  events    ContractEvent[]
+
+  @@index([managerId])
+}
+
+// Recurso (pessoa ou perfil) previsto no contrato, com o rate acordado.
+model ContractResource {
+  id        String   @id @default(cuid())
+  name      String // pessoa ou perfil, como aparece na fatura
+  profile   String? // ex: Consultor sénior
+  rate      Float // €/hora acordado, sem IVA
+  maxHours  Float? // máximo de horas no contrato, opcional
+  active    Boolean  @default(true)
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  contractId String
+
+  invoiceLines InvoiceLine[]
+
+  @@index([contractId])
+}
+
+// Histórico de alterações ao contrato (valores, prazos, rates, gestor).
+model ContractEvent {
+  id        String   @id @default(cuid())
+  detail    String
+  createdAt DateTime @default(now())
+
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  contractId String
+
+  actor   User   @relation(fields: [actorId], references: [id])
+  actorId String
+
+  @@index([contractId])
+}
+
+model Document {
+  id          String  @id @default(cuid())
+  // Referência, ex: 01/DANAD - UPACE/2026 (ver src/lib/references.ts). É
+  // única porque vem do contador atómico por unidade/ano (DocumentCounter);
+  // não tem @unique para o db push do build não pedir --accept-data-loss.
+  reference   String?
+  title       String // Assunto
+  description String?
+  // DocumentType: INVOICE | EMAIL | OFICIO_IN | EXTERNAL | INFORMACAO | OFICIO | OTHER
+  type        String  @default("OTHER")
+  // DocumentFlow: IN (entrada: chega à Direção) | OUT (saída: informação/ofício feito cá)
+  flow        String  @default("IN")
+  // Entrada: RECEIVED | IN_PROGRESS | CLOSED
+  // Fatura com contrato: PENDING_VALIDATION (gestor) | PENDING_OPINION (dirigente) | APPROVED | REJECTED | RETURNED
+  // Saída:   DRAFT | IN_REVIEW | RETURNED | APPROVED | SENT
+  // (PENDING | APPROVED | REJECTED | DRAFT dos documentos antigos continuam válidos)
+  status      String  @default("DRAFT")
+
+  // Entrada: de onde vem (Direção Financeira, Conselho de Administração, ...)
+  origin      String?
+  // Saída: para quem vai (Conselho de Administração, outra direção, entidade externa)
+  destination String?
+  // Referência externa (V/Refª, ou nº da fatura)
+  externalRef String?
+  receivedAt  DateTime?
+  sentAt      DateTime?
+
+  // Unidade dona da numeração (entradas: a Direção; saídas: quem emite)
+  unit   Unit?   @relation("DocumentUnit", fields: [unitId], references: [id])
+  unitId String?
+
+  // Fatura associada a um contrato: routing automático para o gestor do
+  // contrato, sem passar pelo Diretor (ver src/lib/documents.ts).
+  contract      Contract? @relation("DocumentContract", fields: [contractId], references: [id])
+  contractId    String?
+  // Dados da fatura, confirmados pelo gestor (podem vir da leitura
+  // automática do ficheiro - ver src/lib/invoiceExtract.ts). O nº da
+  // fatura é a externalRef. O contrato consome o valor SEM IVA (invoiceNet).
+  invoiceNet    Float? // sem IVA
+  invoiceVat    Float?
+  invoiceTotal  Float? // com IVA, o valor final da fatura
+  invoiceNif    String? // NIF do fornecedor, na fatura
+  invoiceDate   DateTime?
+  periodStart   DateTime? // período a que os serviços dizem respeito
+  periodEnd     DateTime?
+  // Quando o gestor confirmou os dados (a leitura automática não conta)
+  validatedAt   DateTime?
+  // Resultado das regras no momento da decisão (RuleResult[])
+  ruleResults   Json?
+
+  // Campos do formulário (informação/ofício), usados para gerar o Word
+  formData Json?
+
+  // Ficheiro principal (documentos antigos); os novos usam anexos
+  fileName String?
+  filePath String?
+  fileSize Int?
+  mimeType String?
+
+  uploadedBy   User   @relation("UploadedBy", fields: [uploadedById], references: [id])
+  uploadedById String
+
+  // Quem tem o documento agora ("Na minha caixa")
+  holder   User?   @relation("DocumentHolder", fields: [holderId], references: [id])
+  holderId String?
+
+  approver   User?   @relation("AssignedApprover", fields: [approverId], references: [id])
+  approverId String?
+
+  decisionReason String?
+  submittedAt    DateTime?
+  decidedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  comments     Comment[]
+  auditLogs    AuditLog[]
+  attachments  DocumentAttachment[]
+  invoiceLines InvoiceLine[]
+
+  @@index([status])
+  @@index([approverId])
+  @@index([holderId])
+  @@index([uploadedById])
+  @@index([flow, type])
+  @@index([reference])
+  @@index([contractId])
+}
+
+// Linha de fatura (recurso/horas/rate), para o gestor do contrato validar
+// horas vs rates vs valor final. Criadas pela leitura automática do
+// ficheiro (quando configurada) e sempre editáveis antes da decisão.
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  resource    String? // pessoa/recurso a que a linha diz respeito
+  description String?
+  hours       Float?
+  rate        Float? // valor/hora
+  amount      Float? // hours*rate, ou valor direto se a fatura não for por horas
+  order       Int     @default(0)
+
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId String
+
+  // Recurso do contrato a que a linha corresponde
+  contractResource   ContractResource? @relation(fields: [contractResourceId], references: [id], onDelete: SetNull)
+  contractResourceId String?
+
+  @@index([documentId])
+  @@index([contractResourceId])
+}
+
+// Tokens gastos na leitura automática de faturas, para o teto mensal (ver
+// src/lib/aiBudget.ts). Sem relação ao documento, para não se perder a conta.
+model AiUsage {
+  id         String   @id @default(cuid())
+  month      String // AAAA-MM
+  documentId String
+  tokens     Int
+  createdAt  DateTime @default(now())
+
+  @@index([month])
+}
+
+model DocumentAttachment {
+  id        String   @id @default(cuid())
+  fileName  String
+  filePath  String
+  fileSize  Int
+  mimeType  String
+  createdAt DateTime @default(now())
+
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId String
+
+  uploadedBy   User   @relation(fields: [uploadedById], references: [id])
+  uploadedById String
+
+  @@index([documentId])
+}
+
+// Contador da numeração por unidade e ano (01, 02, ...)
+model DocumentCounter {
+  unitId String
+  year   Int
+  last   Int    @default(0)
+
+  @@id([unitId, year])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  body      String
+  createdAt DateTime @default(now())
+
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId String
+
+  author   User   @relation(fields: [authorId], references: [id])
+  authorId String
+
+  @@index([documentId])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  // AuditAction: UPLOADED | SUBMITTED | APPROVED | REJECTED | COMMENTED | REASSIGNED
+  //   | REGISTERED | CREATED | FORWARDED | OPINION | RETURNED | CLOSED | SENT | EDITED | ATTACHED
+  action    String
+  meta      String? // texto: despacho, parecer, motivo, ...
+  createdAt DateTime @default(now())
+
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId String
+
+  actor   User   @relation(fields: [actorId], references: [id])
+  actorId String
+
+  // Para quem foi (encaminhamento, parecer, submissão)
+  target   User?   @relation("AuditTarget", fields: [targetId], references: [id])
+  targetId String?
+
+  @@index([documentId])
+}
+
+// --- Licenciamento (pedidos de licenças de software, ex: Figma) ---
+
+// Um pedido de licença para um beneficiário. Fluxo:
+// PENDING (aguarda coordenador) -> APPROVED (aguarda Apoio Administrativo)
+// -> GRANTED (acesso dado) -> REVOKED (licença libertada).
+// PENDING -> REJECTED se o coordenador rejeitar.
+model LicenseRequest {
+  id          String @id @default(cuid())
+  product     String // LicenseProduct: FIGMA
+  licenseType String // LicenseType: FULL | VIEW
+  status      String @default("PENDING") // LicenseStatus: PENDING | APPROVED | REJECTED | GRANTED | REVOKED
+
+  // Beneficiário (pode ser diferente de quem fez o pedido)
+  beneficiaryName  String
+  beneficiaryEmail String // email profissional
+  jobTitle         String?
+  // Gestor de Projeto (no formulário). Os campos mantêm o nome antigo.
+  superiorName     String
+  superiorEmail    String
+  justification    String
+  project          String?
+
+  coordination   Unit   @relation("LicenseCoordination", fields: [coordinationId], references: [id])
+  coordinationId String
+  // Direção a que a licença conta para o limite (guardada no pedido para
+  // o histórico não mudar se o organigrama mudar)
+  direction      Unit   @relation("LicenseDirection", fields: [directionId], references: [id])
+  directionId    String
+
+  // Vazio quando o pedido foi feito no formulário público (sem login)
+  requestedBy   User?   @relation("LicenseRequestedBy", fields: [requestedById], references: [id])
+  requestedById String?
+
+  coordinator   User   @relation("LicenseCoordinator", fields: [coordinatorId], references: [id])
+  coordinatorId String
+
+  decisionReason String?
+  decidedAt      DateTime?
+  grantedAt      DateTime?
+  revokedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  events LicenseEvent[]
+
+  @@index([status])
+  @@index([directionId, product])
+  @@index([coordinatorId])
+  @@index([beneficiaryEmail])
+}
+
+model LicenseEvent {
+  id        String   @id @default(cuid())
+  action    String // LicenseAction: REQUESTED | APPROVED | REJECTED | GRANTED | REVOKED | EMAIL_FAILED
+  meta      String?
+  createdAt DateTime @default(now())
+
+  request   LicenseRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  requestId String
+
+  // Vazio em ações sem login (pedido feito no formulário público)
+  actor   User?   @relation(fields: [actorId], references: [id])
+  actorId String?
+
+  @@index([requestId])
+}
+
+// --- Estado dos sistemas (semáforo OK / não OK em situação de crise) ---
+
+// Um sistema da DANAD (portal, registo nacional, BI, ...). O estado do
+// sistema é o pior estado dos seus componentes (ver src/lib/status.ts).
+model StatusSystem {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  unitCode    String // código da unidade (UID, UIA, URN, UPACE) ou DANAD
+  ownerName   String? // responsável (nome, como no organigrama)
+  criticality String   @default("MEDIUM") // Criticality: HIGH | MEDIUM | LOW
+  notes       String?
+  createdAt   DateTime @default(now())
+
+  components StatusComponent[]
+  events     StatusEvent[]
+
+  @@index([unitCode])
+}
+
+// Parte de um sistema que se verifica à parte: aplicação, base de dados,
+// serviço/API, integração, infraestrutura...
+model StatusComponent {
+  id           String   @id @default(cuid())
+  name         String
+  kind         String   @default("APPLICATION") // ComponentKind
+  status       String   @default("UNKNOWN") // ServiceStatus: OK | DEGRADED | DOWN | UNKNOWN
+  note         String?
+  order        Int      @default(0)
+  statusAt     DateTime @default(now()) // quando o estado foi confirmado pela última vez
+  statusById   String?
+  statusByName String?
+
+  system   StatusSystem @relation(fields: [systemId], references: [id], onDelete: Cascade)
+  systemId String
+
+  @@index([systemId])
+}
+
+// Histórico de alterações de estado (linha temporal da crise).
+model StatusEvent {
+  id            String   @id @default(cuid())
+  componentName String
+  fromStatus    String
+  toStatus      String
+  note          String?
+  actorName     String?
+  createdAt     DateTime @default(now())
+
+  system   StatusSystem @relation(fields: [systemId], references: [id], onDelete: Cascade)
+  systemId String
+
+  @@index([systemId])
+  @@index([createdAt])
+}
+
+// --- Modelos padrão do NextAuth ---
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
