@@ -1,0 +1,4 @@
+# O GitHub Pages só publica o painel PRR. A pasta gestaodocumental/ é uma
+# aplicação à parte (Next.js), publicada na Vercel.
+exclude:
+  - gestaodocumental

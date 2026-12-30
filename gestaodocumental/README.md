@@ -320,7 +320,10 @@ configuração principal está certa (porta da `DATABASE_URL`, `pgbouncer`,
 ## 4. Deploy na Vercel (grátis)
 
 1. Cria uma conta em https://vercel.com/ e liga-a à tua conta GitHub.
-2. "Add New… → Project" e escolhe o repositório `gestaodocumental`.
+2. "Add New… → Project", escolhe o repositório `prrstatus` e, em **Root
+   Directory**, a pasta `gestaodocumental`. (Num projeto que já exista:
+   Settings → Git para mudar o repositório, e Settings → Build and
+   Deployment para a Root Directory. As variáveis e o domínio mantêm-se.)
 3. Em *Environment Variables*, adiciona todas as variáveis do `.env`
    (`DATABASE_URL`, `DIRECT_URL`, `SUPABASE_URL`,
    `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET`,
