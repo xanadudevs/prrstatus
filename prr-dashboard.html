@@ -1880,55 +1880,120 @@
       return { y: bestY, box: bestBox };
     }
 
-    function drawPileShape(points, baseline, capHeight){
-      if(!points.length) return;
+    // --- Limpar neve com o dedo/rato: segue o ponteiro e "apaga" a neve ao passar ---
+    const pointer = { x: -9999, y: -9999, active: false };
+    const WIPE_RADIUS = 30;
+    const WIPE_AMOUNT = 4;
+    function wipeArray(arr, xForIndex, topForIndex){
+      for(let i = 0; i < arr.length; i++){
+        if(arr[i] <= 0) continue;
+        const dx = xForIndex(i) - pointer.x;
+        if(Math.abs(dx) > WIPE_RADIUS) continue;
+        const dy = topForIndex(i) - pointer.y;
+        const dist = Math.hypot(dx, dy);
+        if(dist <= WIPE_RADIUS) arr[i] = Math.max(0, arr[i] - WIPE_AMOUNT * (1 - dist / WIPE_RADIUS));
+      }
+    }
+    function handlePointer(x, y){ pointer.x = x; pointer.y = y; pointer.active = true; }
+    window.addEventListener('mousemove', e => handlePointer(e.clientX, e.clientY));
+    window.addEventListener('touchmove', e => {
+      if(e.touches && e.touches[0]) handlePointer(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    window.addEventListener('mouseleave', () => { pointer.active = false; });
+    window.addEventListener('touchend', () => { pointer.active = false; });
+
+    // --- Desenho "fofo": silhueta suavizada, sem contorno rígido, com tufos de algodão ---
+    function smoothed(arr){
+      // dilata primeiro (mantém a altura dos picos, só os alarga) e só depois
+      // faz uma média ligeira — uma média direta sozinha esmagava os montinhos
+      // isolados (típicos no início da acumulação) para quase zero
+      const R1 = 2;
+      const dilated = new Float32Array(arr.length);
+      for(let i = 0; i < arr.length; i++){
+        let m = 0;
+        for(let k = -R1; k <= R1; k++){
+          const j = i + k;
+          if(j >= 0 && j < arr.length) m = Math.max(m, arr[j]);
+        }
+        dilated[i] = m;
+      }
+      const R2 = 2;
+      const out = new Float32Array(arr.length);
+      for(let i = 0; i < arr.length; i++){
+        let sum = 0, count = 0;
+        for(let k = -R2; k <= R2; k++){
+          const j = i + k;
+          if(j >= 0 && j < arr.length){ sum += dilated[j]; count++; }
+        }
+        out[i] = sum / count;
+      }
+      return out;
+    }
+
+    function drawFluffyPile(rawArr, xForIndex, baseline){
+      let hasSnow = false;
+      for(let i = 0; i < rawArr.length; i++){ if(rawArr[i] > 0.4){ hasSnow = true; break; } }
+      if(!hasSnow) return;
+
+      const arr = smoothed(rawArr);
+      const points = [];
+      for(let i = 0; i < arr.length; i++) points.push({ x: xForIndex(i), y: baseline - arr[i] });
+
       ctx.beginPath();
       ctx.moveTo(points[0].x, baseline);
       points.forEach(p => ctx.lineTo(p.x, p.y));
       ctx.lineTo(points[points.length - 1].x, baseline);
       ctx.closePath();
-      const grad = ctx.createLinearGradient(0, baseline - capHeight, 0, baseline);
+      const maxH = Math.max(...arr);
+      const grad = ctx.createLinearGradient(0, baseline - maxH, 0, baseline);
       grad.addColorStop(0, '#ffffff');
-      grad.addColorStop(1, '#dde8f7');
+      grad.addColorStop(1, '#f4f1ea');
       ctx.fillStyle = grad;
-      ctx.shadowColor = 'rgba(40,70,120,0.2)';
-      ctx.shadowBlur = 8;
+      ctx.shadowColor = 'rgba(30,30,40,0.1)';
+      ctx.shadowBlur = 14;
       ctx.fill();
       ctx.shadowBlur = 0;
-      ctx.beginPath();
-      points.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-      ctx.strokeStyle = 'rgba(110,145,190,0.55)';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+
+      // tufos arredondados ao longo do topo, para um ar de algodão em vez de cristal
+      const gapCols = Math.max(2, Math.round(13 / STEP));
+      for(let i = 0; i < points.length; i += gapCols){
+        const localH = baseline - points[i].y;
+        if(localH < 2.5) continue;
+        const r = 3 + Math.min(9, localH * 0.4);
+        ctx.beginPath();
+        ctx.arc(points[i].x, points[i].y, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
     }
 
     function tick(){
       const surfaces = getSurfaces();
 
+      if(pointer.active){
+        wipeArray(pile, i => i * STEP, i => h - pile[i]);
+        surfaces.forEach(s => {
+          if(pointer.x < s.left - WIPE_RADIUS || pointer.x > s.right + WIPE_RADIUS) return;
+          if(pointer.y < s.top - boxMaxH(s) - WIPE_RADIUS || pointer.y > s.top + WIPE_RADIUS) return;
+          const arr = getBoxArr(s);
+          wipeArray(arr, i => s.left + i * STEP, i => s.top - arr[i]);
+        });
+      }
+
       if(flakes.length < MAX_FLAKES && Math.random() < 0.8) spawnFlake();
 
       ctx.clearRect(0, 0, w, h);
 
-      // monte de neve no chão (base da janela) — o fundo da página é quase
-      // branco, por isso usa-se um gradiente azulado e um contorno definido
-      // para o monte não ficar invisível
-      const floorPoints = [];
-      for(let i = 0; i < cols; i++) floorPoints.push({ x: i * STEP, y: h - pile[i] });
-      drawPileShape(floorPoints, h, MAX_PILE());
+      // monte de neve no chão (base da janela)
+      drawFluffyPile(pile, i => i * STEP, h);
 
       // montes de neve em cima de cada caixa visível
       surfaces.forEach(s => {
         const arr = getBoxArr(s);
-        let hasSnow = false;
-        for(let i = 0; i < arr.length; i++){ if(arr[i] > 0.4){ hasSnow = true; break; } }
-        if(!hasSnow) return;
-        const points = [];
-        for(let i = 0; i < arr.length; i++) points.push({ x: s.left + i * STEP, y: s.top - arr[i] });
-        drawPileShape(points, s.top, Math.min(s.width * 0.4, 36));
+        drawFluffyPile(arr, i => s.left + i * STEP, s.top);
       });
 
-      // desenha e avança os flocos a cair
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      // desenha e avança os flocos a cair — mais macios/difusos, como algodão
       flakes = flakes.filter(f => {
         f.sway += 0.02;
         f.y += f.vy;
@@ -1942,8 +2007,12 @@
           return false;
         }
         ctx.beginPath();
-        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.shadowColor = 'rgba(255,255,255,0.9)';
+        ctx.shadowBlur = f.r * 2.4;
+        ctx.fillStyle = '#ffffff';
+        ctx.arc(f.x, f.y, f.r * 0.72, 0, Math.PI * 2);
         ctx.fill();
+        ctx.shadowBlur = 0;
         return true;
       });
 
@@ -1954,7 +2023,7 @@
       flakes.push({
         x: Math.random() * w,
         y: -10,
-        r: 1.5 + Math.random() * 2.5,
+        r: 2.2 + Math.random() * 3,
         vy: 1.4 + Math.random() * 2.6,
         drift: (Math.random() - 0.5) * 0.6,
         sway: Math.random() * Math.PI * 2,
