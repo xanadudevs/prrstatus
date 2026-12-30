@@ -1880,26 +1880,57 @@
       return { y: bestY, box: bestBox };
     }
 
-    // --- Limpar neve com o dedo/rato: segue o ponteiro e "apaga" a neve ao passar ---
+    // --- Limpar neve ao ARRASTAR o dedo/rato — um simples toque/clique não faz nada,
+    // só o movimento com o botão/dedo pressionado. Levanta uma poeirinha ao limpar. ---
     const pointer = { x: -9999, y: -9999, active: false };
-    const WIPE_RADIUS = 30;
-    const WIPE_AMOUNT = 4;
+    let dragging = false;
+    const WIPE_RADIUS = 34;
+    const WIPE_AMOUNT = 12;
+    let dust = [];
+
+    function spawnDust(x, y, amount){
+      const n = Math.min(4, Math.ceil(amount));
+      for(let i = 0; i < n; i++){
+        dust.push({
+          x: x + (Math.random() - 0.5) * 12,
+          y: y + (Math.random() - 0.5) * 8,
+          vx: (Math.random() - 0.5) * 1.4,
+          vy: -0.4 - Math.random() * 0.8,
+          life: 1,
+          r: 1.5 + Math.random() * 2.5,
+        });
+      }
+    }
+
     function wipeArray(arr, xForIndex, topForIndex){
       for(let i = 0; i < arr.length; i++){
         if(arr[i] <= 0) continue;
         const dx = xForIndex(i) - pointer.x;
         if(Math.abs(dx) > WIPE_RADIUS) continue;
-        const dy = topForIndex(i) - pointer.y;
-        const dist = Math.hypot(dx, dy);
-        if(dist <= WIPE_RADIUS) arr[i] = Math.max(0, arr[i] - WIPE_AMOUNT * (1 - dist / WIPE_RADIUS));
+        const y0 = topForIndex(i);
+        const dist = Math.hypot(dx, y0 - pointer.y);
+        if(dist > WIPE_RADIUS) continue;
+        const removed = Math.min(arr[i], WIPE_AMOUNT * (1 - dist / WIPE_RADIUS));
+        if(removed > 0.05){
+          arr[i] -= removed;
+          if(Math.random() < 0.4) spawnDust(xForIndex(i), y0, removed);
+        }
       }
     }
     function handlePointer(x, y){ pointer.x = x; pointer.y = y; pointer.active = true; }
-    window.addEventListener('mousemove', e => handlePointer(e.clientX, e.clientY));
+    window.addEventListener('mousedown', e => {
+      dragging = true;
+      handlePointer(e.clientX, e.clientY);
+      const tag = (e.target.tagName || '').toLowerCase();
+      if(!['input', 'textarea', 'button', 'select', 'a', 'label'].includes(tag)){
+        e.preventDefault(); // evita selecionar texto ao arrastar para limpar a neve
+      }
+    });
+    window.addEventListener('mouseup', () => { dragging = false; pointer.active = false; });
+    window.addEventListener('mousemove', e => { if(dragging) handlePointer(e.clientX, e.clientY); });
     window.addEventListener('touchmove', e => {
       if(e.touches && e.touches[0]) handlePointer(e.touches[0].clientX, e.touches[0].clientY);
     }, { passive: true });
-    window.addEventListener('mouseleave', () => { pointer.active = false; });
     window.addEventListener('touchend', () => { pointer.active = false; });
 
     // --- Desenho "fofo": silhueta suavizada, sem contorno rígido, com tufos de algodão ---
@@ -2011,6 +2042,21 @@
         ctx.shadowBlur = f.r * 2.4;
         ctx.fillStyle = '#ffffff';
         ctx.arc(f.x, f.y, f.r * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        return true;
+      });
+
+      // poeirinha levantada ao limpar a neve ao arrastar — tom mais contrastado
+      // e com brilho, para não ficar invisível contra o fundo quase branco
+      dust = dust.filter(d => {
+        d.x += d.vx; d.y += d.vy; d.vy -= 0.01; d.life -= 0.03;
+        if(d.life <= 0) return false;
+        ctx.beginPath();
+        ctx.shadowColor = `rgba(255,255,255,${(d.life * 0.8).toFixed(2)})`;
+        ctx.shadowBlur = d.r * 2;
+        ctx.fillStyle = `rgba(150,170,205,${(d.life * 0.75).toFixed(2)})`;
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
         ctx.fill();
         ctx.shadowBlur = 0;
         return true;
