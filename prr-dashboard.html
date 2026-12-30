@@ -260,9 +260,48 @@
     .grid{ grid-template-columns: 1fr; }
     .metrics-row{ grid-template-columns: 1fr; }
   }
+
+  /* Decoração sazonal: neve a cair (dezembro / até 4 de janeiro) e fogo-de-artifício (dia 4 de janeiro) */
+  .snow-overlay{ position: fixed; inset: 0; pointer-events: none; z-index: 9000; overflow: hidden; }
+  .snowflake{
+    position: absolute; top: -10%; color: #fff; text-shadow: 0 0 3px rgba(0,0,0,0.3);
+    user-select: none; will-change: transform;
+  }
+  @keyframes snow-fall{ to{ transform: translateY(110vh); } }
+  @keyframes snow-sway{ from{ margin-left: -16px; } to{ margin-left: 16px; } }
+
+  .decor-dismiss{
+    position: fixed; top: 14px; right: 14px; z-index: 9002; pointer-events: auto;
+    background: rgba(22,33,58,0.85); color: #fff; border: none; border-radius: 20px;
+    font-family: 'Overpass', sans-serif; font-size: 11.5px; font-weight: 700;
+    padding: 7px 14px; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+  }
+  .decor-dismiss:hover{ opacity: .85; }
+
+  .fireworks-overlay{ position: fixed; inset: 0; pointer-events: none; z-index: 9000; }
+  .new-year-banner{
+    position: fixed; top: 16%; left: 50%; transform: translateX(-50%); z-index: 9001;
+    pointer-events: none; text-align: center; white-space: nowrap;
+    font-family: 'Overpass', sans-serif; font-weight: 800; font-size: 42px; color: #fff;
+    text-shadow: 0 2px 18px rgba(0,0,0,0.45), 0 0 40px rgba(255,210,120,0.6);
+    animation: banner-pop 1.2s ease-out;
+  }
+  @keyframes banner-pop{
+    0%{ transform: translateX(-50%) scale(0.6); opacity: 0; }
+    60%{ transform: translateX(-50%) scale(1.08); opacity: 1; }
+    100%{ transform: translateX(-50%) scale(1); opacity: 1; }
+  }
+  @media (max-width: 640px){ .new-year-banner{ font-size: 24px; top: 12%; } }
 </style>
 </head>
 <body>
+
+<div id="snowOverlay" class="snow-overlay" aria-hidden="true"></div>
+<button type="button" id="dismissSnowBtn" class="decor-dismiss" style="display:none;">✕ Limpar neve</button>
+
+<canvas id="fireworksCanvas" class="fireworks-overlay" aria-hidden="true"></canvas>
+<div id="newYearBanner" class="new-year-banner" style="display:none;">🎉 Feliz Ano Novo! 🎉</div>
+<button type="button" id="dismissFireworksBtn" class="decor-dismiss" style="display:none; top: 14px; right: 150px;">✕ Fechar</button>
 
 <div class="wrap">
   <header>
@@ -1728,6 +1767,139 @@
 
   render();
   dbLoad();
+})();
+</script>
+
+<script>
+(function(){
+  // Decoração sazonal: neve a cair em dezembro/início de janeiro, fogo-de-artifício no dia 4 de janeiro.
+  // Recorrente todos os anos (compara só mês/dia, não o ano).
+  function seasonYear(d){
+    // Identificador estável para "esta época": dezembro conta para o 4 de janeiro do ano seguinte.
+    return d.getMonth() + 1 === 12 ? d.getFullYear() + 1 : d.getFullYear();
+  }
+  function seasonalPhase(d){
+    const m = d.getMonth() + 1, day = d.getDate();
+    if(m === 1 && day === 4) return 'fireworks';
+    if(m === 12 || (m === 1 && day < 4)) return 'snow';
+    return null;
+  }
+
+  const now = new Date();
+  const phase = seasonalPhase(now);
+  const year = seasonYear(now);
+
+  function dismissed(key){
+    try{ return localStorage.getItem(key) === 'true'; } catch(e){ return false; }
+  }
+  function dismiss(key){
+    try{ localStorage.setItem(key, 'true'); } catch(e){ /* sem localStorage, sem problema */ }
+  }
+
+  if(phase === 'snow' && !dismissed('prr-snow-dismissed-' + year)){
+    startSnow();
+  }
+  if(phase === 'fireworks' && !dismissed('prr-fireworks-dismissed-' + year)){
+    startFireworks();
+  }
+
+  function startSnow(){
+    const overlay = document.getElementById('snowOverlay');
+    const btn = document.getElementById('dismissSnowBtn');
+    const FLAKES = 60;
+    const flakes = [];
+    for(let i = 0; i < FLAKES; i++){
+      const el = document.createElement('span');
+      el.className = 'snowflake';
+      el.textContent = Math.random() > 0.5 ? '❄' : '❅';
+      const size = 10 + Math.random() * 16;
+      const left = Math.random() * 100;
+      const fallDuration = 8 + Math.random() * 10;
+      const swayDuration = 2 + Math.random() * 3;
+      const delay = Math.random() * -20;
+      el.style.left = left + 'vw';
+      el.style.fontSize = size + 'px';
+      el.style.opacity = (0.5 + Math.random() * 0.5).toFixed(2);
+      el.style.animation =
+        `snow-fall ${fallDuration}s linear ${delay}s infinite, ` +
+        `snow-sway ${swayDuration}s ease-in-out ${delay}s infinite alternate`;
+      overlay.appendChild(el);
+      flakes.push(el);
+    }
+    btn.style.display = 'block';
+    btn.addEventListener('click', () => {
+      overlay.remove();
+      btn.remove();
+      dismiss('prr-snow-dismissed-' + year);
+    });
+  }
+
+  function startFireworks(){
+    const canvas = document.getElementById('fireworksCanvas');
+    const banner = document.getElementById('newYearBanner');
+    const btn = document.getElementById('dismissFireworksBtn');
+    const ctx = canvas.getContext('2d');
+    let w, h;
+    function resize(){ w = canvas.width = window.innerWidth; h = canvas.height = window.innerHeight; }
+    resize();
+    window.addEventListener('resize', resize);
+
+    const COLORS = ['#ff6b6b', '#ffd93d', '#6bcB77', '#4dabf7', '#da77f2', '#ff922b'];
+    let particles = [];
+    let running = true;
+    let lastLaunch = 0;
+
+    function launchFirework(){
+      const x = w * (0.15 + Math.random() * 0.7);
+      const y = h * (0.15 + Math.random() * 0.35);
+      const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+      const count = 40 + Math.floor(Math.random() * 25);
+      for(let i = 0; i < count; i++){
+        const angle = (Math.PI * 2 * i) / count + Math.random() * 0.3;
+        const speed = 2 + Math.random() * 3.5;
+        particles.push({
+          x, y, color,
+          vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+          life: 1, decay: 0.012 + Math.random() * 0.012,
+        });
+      }
+    }
+
+    function tick(ts){
+      if(!running) return;
+      if(ts - lastLaunch > 900 + Math.random() * 700){
+        launchFirework();
+        lastLaunch = ts;
+      }
+      ctx.clearRect(0, 0, w, h);
+      particles = particles.filter(p => p.life > 0);
+      particles.forEach(p => {
+        p.vy += 0.035; // gravidade
+        p.x += p.vx; p.y += p.vy; p.life -= p.decay;
+        ctx.globalAlpha = Math.max(p.life, 0);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+      requestAnimationFrame(tick);
+    }
+
+    canvas.style.display = 'block';
+    banner.style.display = 'block';
+    btn.style.display = 'block';
+    requestAnimationFrame(tick);
+
+    btn.addEventListener('click', () => {
+      running = false;
+      canvas.remove();
+      banner.remove();
+      btn.remove();
+      window.removeEventListener('resize', resize);
+      dismiss('prr-fireworks-dismissed-' + year);
+    });
+  }
 })();
 </script>
 
