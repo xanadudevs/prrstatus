@@ -2033,8 +2033,10 @@
 
         const ground = groundAt(f.x, surfaces);
         if(f.y + f.r >= ground.y){
-          if(ground.box) landOnBox(ground.box.s, ground.box.arr, ground.box.idx, f.r * 0.9);
-          else landAt(f.x, f.r * 0.9);
+          // depósito pequeno por floco — a neve continua a cair ao mesmo ritmo,
+          // mas o monte demora bastante mais tempo a crescer visivelmente
+          if(ground.box) landOnBox(ground.box.s, ground.box.arr, ground.box.idx, f.r * 0.32);
+          else landAt(f.x, f.r * 0.32);
           return false;
         }
         ctx.beginPath();
