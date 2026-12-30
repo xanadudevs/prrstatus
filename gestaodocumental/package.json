@@ -7,7 +7,7 @@
     "build": "prisma generate && node scripts/db-push.mjs && next build",
     "start": "next start",
     "lint": "next lint",
-    "db:push": "prisma db push",
+    "db:push": "node scripts/db-push.mjs",
     "prisma:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts"
   },

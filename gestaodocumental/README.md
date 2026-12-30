@@ -189,6 +189,24 @@ componentes.
 > browser. Só é usada no servidor (rotas API), nunca em código do lado do
 > cliente.
 
+### Partilhar o projeto Supabase do painel PRR
+
+O plano gratuito só permite dois projetos ativos, por isso a app pode usar o
+mesmo projeto do painel PRR. As tabelas ficam num **schema próprio, `danad`**
+(muda-se com `DB_SCHEMA`), criado sozinho no primeiro deploy:
+
+- O painel PRR usa o `public`, que a API do Supabase expõe com a chave pública
+  da página. O `danad` não é exposto: em *Project Settings → API → Exposed
+  schemas*, **não o acrescentes**.
+- Não juntes `?schema=` aos endereços; a app trata disso.
+- O deploy recusa-se a correr num schema que tenha as tabelas do painel
+  (`projects`, `project_snapshots`, `metas`). Não corras `npx prisma db push`
+  à mão: usa `npm run db:push`, que tem a mesma proteção.
+- O bucket `documents` tem de ser **privado** e a `service_role` nunca pode
+  ir para as páginas do painel.
+- Uma base de dados antiga da app, com as tabelas no `public`, só é lida com
+  `DB_SCHEMA=public`.
+
 ### Evitar que o Supabase pause o projeto
 
 Os projetos gratuitos do Supabase pausam após cerca de 7 dias sem

@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { DB_SCHEMA } from "@/lib/dbSchema.mjs";
 import { AuditAction, DocumentStatus } from "@/lib/enums";
 import { loadRuleContract, toRuleInvoice } from "@/lib/contracts";
 import { type RuleResult, evaluateInvoice, isBlocked, matchResource } from "@/lib/contractRules";
@@ -150,7 +152,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (deciding) {
       // Bloqueia o contrato até ao fim: duas aprovações ao mesmo tempo não
       // podem gastar o mesmo saldo.
-      await tx.$queryRaw`SELECT id FROM "Contract" WHERE id = ${doc.contractId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM ${Prisma.raw(`"${DB_SCHEMA}"."Contract"`)} WHERE id = ${doc.contractId} FOR UPDATE`;
       const [contract, invoice] = await Promise.all([
         loadRuleContract(tx, doc.contractId!, id),
         tx.document.findUniqueOrThrow({ where: { id }, include: { invoiceLines: true } }),

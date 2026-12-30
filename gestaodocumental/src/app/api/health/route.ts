@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { DB_SCHEMA } from "@/lib/dbSchema.mjs";
 
 // Diagnóstico rápido (público, sem segredos): a app consegue falar com a
 // base de dados, e a configuração principal está como devia?
 export async function GET() {
   const dbUrl = safeUrl(process.env.DATABASE_URL);
   const config = {
+    databaseSchema: DB_SCHEMA,
     databaseUrlPort: dbUrl?.port || null,
     databaseUrlPgbouncer: dbUrl?.searchParams.get("pgbouncer") === "true",
     nextauthUrl: safeUrl(process.env.NEXTAUTH_URL)?.origin ?? null,
