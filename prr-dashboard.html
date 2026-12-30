@@ -261,14 +261,8 @@
     .metrics-row{ grid-template-columns: 1fr; }
   }
 
-  /* Decoração sazonal: neve a cair (dezembro / até 4 de janeiro) e fogo-de-artifício (dia 4 de janeiro) */
-  .snow-overlay{ position: fixed; inset: 0; pointer-events: none; z-index: 9000; overflow: hidden; }
-  .snowflake{
-    position: absolute; top: -10%; color: #fff; text-shadow: 0 0 3px rgba(0,0,0,0.3);
-    user-select: none; will-change: transform;
-  }
-  @keyframes snow-fall{ to{ transform: translateY(110vh); } }
-  @keyframes snow-sway{ from{ margin-left: -16px; } to{ margin-left: 16px; } }
+  /* Decoração sazonal: neve a acumular (dezembro / até 4 de janeiro) e fogo-de-artifício (dia 4 de janeiro) */
+  .snow-overlay{ position: fixed; inset: 0; pointer-events: none; z-index: 9000; }
 
   .decor-dismiss{
     position: fixed; top: 14px; right: 14px; z-index: 9002; pointer-events: auto;
@@ -296,8 +290,7 @@
 </head>
 <body>
 
-<div id="snowOverlay" class="snow-overlay" aria-hidden="true"></div>
-<button type="button" id="dismissSnowBtn" class="decor-dismiss" style="display:none;">✕ Limpar neve</button>
+<canvas id="snowCanvas" class="snow-overlay" aria-hidden="true"></canvas>
 
 <canvas id="fireworksCanvas" class="fireworks-overlay" aria-hidden="true"></canvas>
 <div id="newYearBanner" class="new-year-banner" style="display:none;">🎉 Feliz Ano Novo! 🎉</div>
@@ -1796,7 +1789,7 @@
     try{ localStorage.setItem(key, 'true'); } catch(e){ /* sem localStorage, sem problema */ }
   }
 
-  if(phase === 'snow' && !dismissed('prr-snow-dismissed-' + year)){
+  if(phase === 'snow'){
     startSnow();
   }
   if(phase === 'fireworks' && !dismissed('prr-fireworks-dismissed-' + year)){
@@ -1804,34 +1797,171 @@
   }
 
   function startSnow(){
-    const overlay = document.getElementById('snowOverlay');
-    const btn = document.getElementById('dismissSnowBtn');
-    const FLAKES = 60;
-    const flakes = [];
-    for(let i = 0; i < FLAKES; i++){
-      const el = document.createElement('span');
-      el.className = 'snowflake';
-      el.textContent = Math.random() > 0.5 ? '❄' : '❅';
-      const size = 10 + Math.random() * 16;
-      const left = Math.random() * 100;
-      const fallDuration = 8 + Math.random() * 10;
-      const swayDuration = 2 + Math.random() * 3;
-      const delay = Math.random() * -20;
-      el.style.left = left + 'vw';
-      el.style.fontSize = size + 'px';
-      el.style.opacity = (0.5 + Math.random() * 0.5).toFixed(2);
-      el.style.animation =
-        `snow-fall ${fallDuration}s linear ${delay}s infinite, ` +
-        `snow-sway ${swayDuration}s ease-in-out ${delay}s infinite alternate`;
-      overlay.appendChild(el);
-      flakes.push(el);
+    const canvas = document.getElementById('snowCanvas');
+    const ctx = canvas.getContext('2d');
+    const STEP = 4; // resolução do mapa de acumulação, em pixels
+    let w, h, cols, pile;
+
+    function resize(){
+      w = canvas.width = window.innerWidth;
+      h = canvas.height = window.innerHeight;
+      cols = Math.ceil(w / STEP) + 1;
+      pile = new Float32Array(cols); // altura de neve acumulada no chão (base da janela)
     }
-    btn.style.display = 'block';
-    btn.addEventListener('click', () => {
-      overlay.remove();
-      btn.remove();
-      dismiss('prr-snow-dismissed-' + year);
-    });
+    resize();
+    window.addEventListener('resize', resize);
+
+    const MAX_PILE = () => Math.min(140, h * 0.18);
+    const MAX_FLAKES = 140;
+    let flakes = [];
+
+    // Neve também se acumula em cima das "caixas" visíveis (separadores do topo,
+    // cartões de projeto, resumo executivo, caixas de coordenação). Guarda-se um
+    // WeakMap elemento -> array de alturas locais, para o monte ficar associado a
+    // cada caixa; usa-se WeakMap para não acumular lixo quando um cartão é
+    // substituído (ex: ao mudar de filtro, os cartões antigos são recriados).
+    const BOX_SELECTOR = '.tile, .card, .exec-summary, .coord-box';
+    const boxPiles = new WeakMap();
+
+    function getSurfaces(){
+      const list = [];
+      document.querySelectorAll(BOX_SELECTOR).forEach(el => {
+        const r = el.getBoundingClientRect();
+        if(r.width < 20 || r.height < 10) return;
+        if(r.bottom < 0 || r.top > h || r.right < 0 || r.left > w) return;
+        list.push({ el, left: r.left, right: r.right, top: r.top, width: r.width });
+      });
+      return list;
+    }
+
+    function getBoxArr(s){
+      let arr = boxPiles.get(s.el);
+      const wantCols = Math.max(1, Math.round(s.width / STEP));
+      if(!arr || Math.abs(arr.length - wantCols) > 3){
+        arr = new Float32Array(wantCols);
+        boxPiles.set(s.el, arr);
+      }
+      return arr;
+    }
+
+    function landAt(x, amount){
+      const c = Math.max(0, Math.min(cols - 1, Math.round(x / STEP)));
+      // espalha a neve por colunas vizinhas, para um monte arredondado em vez de um pico
+      const spread = [[c - 2, 0.15], [c - 1, 0.5], [c, 1], [c + 1, 0.5], [c + 2, 0.15]];
+      spread.forEach(([i, w2]) => {
+        if(i >= 0 && i < cols) pile[i] = Math.min(MAX_PILE(), pile[i] + amount * w2);
+      });
+    }
+
+    function boxMaxH(s){
+      return Math.min(s.width * 0.4, 36);
+    }
+
+    function landOnBox(s, arr, idx, amount){
+      const maxH = boxMaxH(s);
+      const spread = [[idx - 2, 0.15], [idx - 1, 0.5], [idx, 1], [idx + 1, 0.5], [idx + 2, 0.15]];
+      spread.forEach(([i, w2]) => {
+        if(i >= 0 && i < arr.length) arr[i] = Math.min(maxH, arr[i] + amount * w2);
+      });
+    }
+
+    function groundAt(x, surfaces){
+      const c = Math.max(0, Math.min(cols - 1, Math.round(x / STEP)));
+      let bestY = h - pile[c];
+      let bestBox = null;
+      for(const s of surfaces){
+        if(x < s.left || x > s.right) continue;
+        const arr = getBoxArr(s);
+        const idx = Math.max(0, Math.min(arr.length - 1, Math.round((x - s.left) / STEP)));
+        if(arr[idx] >= boxMaxH(s) - 0.5) continue; // já cheia — deixa a neve cair para a caixa/chão seguinte
+        const topY = s.top - arr[idx];
+        if(topY < bestY){ bestY = topY; bestBox = { s, arr, idx }; }
+      }
+      return { y: bestY, box: bestBox };
+    }
+
+    function drawPileShape(points, baseline, capHeight){
+      if(!points.length) return;
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, baseline);
+      points.forEach(p => ctx.lineTo(p.x, p.y));
+      ctx.lineTo(points[points.length - 1].x, baseline);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(0, baseline - capHeight, 0, baseline);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(1, '#dde8f7');
+      ctx.fillStyle = grad;
+      ctx.shadowColor = 'rgba(40,70,120,0.2)';
+      ctx.shadowBlur = 8;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      points.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.strokeStyle = 'rgba(110,145,190,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+
+    function tick(){
+      const surfaces = getSurfaces();
+
+      if(flakes.length < MAX_FLAKES && Math.random() < 0.8) spawnFlake();
+
+      ctx.clearRect(0, 0, w, h);
+
+      // monte de neve no chão (base da janela) — o fundo da página é quase
+      // branco, por isso usa-se um gradiente azulado e um contorno definido
+      // para o monte não ficar invisível
+      const floorPoints = [];
+      for(let i = 0; i < cols; i++) floorPoints.push({ x: i * STEP, y: h - pile[i] });
+      drawPileShape(floorPoints, h, MAX_PILE());
+
+      // montes de neve em cima de cada caixa visível
+      surfaces.forEach(s => {
+        const arr = getBoxArr(s);
+        let hasSnow = false;
+        for(let i = 0; i < arr.length; i++){ if(arr[i] > 0.4){ hasSnow = true; break; } }
+        if(!hasSnow) return;
+        const points = [];
+        for(let i = 0; i < arr.length; i++) points.push({ x: s.left + i * STEP, y: s.top - arr[i] });
+        drawPileShape(points, s.top, Math.min(s.width * 0.4, 36));
+      });
+
+      // desenha e avança os flocos a cair
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      flakes = flakes.filter(f => {
+        f.sway += 0.02;
+        f.y += f.vy;
+        f.x += f.drift + Math.sin(f.sway) * 0.3;
+        if(f.x < -5) f.x = w + 5; else if(f.x > w + 5) f.x = -5;
+
+        const ground = groundAt(f.x, surfaces);
+        if(f.y + f.r >= ground.y){
+          if(ground.box) landOnBox(ground.box.s, ground.box.arr, ground.box.idx, f.r * 0.9);
+          else landAt(f.x, f.r * 0.9);
+          return false;
+        }
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.fill();
+        return true;
+      });
+
+      requestAnimationFrame(tick);
+    }
+
+    function spawnFlake(){
+      flakes.push({
+        x: Math.random() * w,
+        y: -10,
+        r: 1.5 + Math.random() * 2.5,
+        vy: 1.4 + Math.random() * 2.6,
+        drift: (Math.random() - 0.5) * 0.6,
+        sway: Math.random() * Math.PI * 2,
+      });
+    }
+
+    requestAnimationFrame(tick);
   }
 
   function startFireworks(){
